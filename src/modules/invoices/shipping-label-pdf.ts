@@ -1,5 +1,4 @@
 import PDFDocument from 'pdfkit';
-import { logoImage, LOGO_RATIO } from './pdf-assets.js';
 
 /*
  * Shipping labels: A6 (105 × 148 mm) each, four to an A4 page (2 × 2) with dashed cut lines,
@@ -24,13 +23,6 @@ export type LabelSender = {
   addressLines: string[];
   phone: string;
 };
-
-/**
- * pdfkit's opened-image object. `openImage` exists at runtime but is missing from @types/pdfkit;
- * `image()` accepts the object and then embeds it only once per document.
- */
-type OpenedImage = { width: number; height: number };
-type WithOpenImage = { openImage(src: Buffer): OpenedImage };
 
 const C = { ink: '#1a1a1a', muted: '#555555', gold: '#8a6230', line: '#bbbbbb', cut: '#9a9a9a' };
 
@@ -60,18 +52,13 @@ export function renderShippingLabelsPdf(labels: ShippingLabel[], sender: LabelSe
     pdf.on('end', () => resolve(Buffer.concat(chunks)));
     pdf.on('error', reject);
 
-    // Opened once and reused: pdfkit embeds a raw Buffer again on every draw, which would put a copy of the
-    // logo on each label (100 labels ≈ 3.5 MB, near Vercel's 4.5 MB response limit). Once ≈ 35 KB in total.
-    const raw = logoImage();
-    const logo = raw ? (pdf as unknown as WithOpenImage).openImage(raw) : null;
-
     labels.forEach((label, i) => {
       const slot = i % 4;
       if (slot === 0) {
         pdf.addPage();
         drawCutLines(pdf);
       }
-      drawLabel(pdf, label, sender, logo, (slot % 2) * CELL.width, Math.floor(slot / 2) * CELL.height);
+      drawLabel(pdf, label, sender, (slot % 2) * CELL.width, Math.floor(slot / 2) * CELL.height);
     });
 
     pdf.end();
@@ -89,7 +76,6 @@ function drawLabel(
   pdf: PDFKit.PDFDocument,
   l: ShippingLabel,
   sender: LabelSender,
-  logo: OpenedImage | null,
   x0: number,
   y0: number,
 ) {
@@ -149,20 +135,15 @@ function drawLabel(
   y += Math.ceil(facts.length / 2) * 24 + 4;
 
   /* ── Return address (pinned to the bottom of the label) ── */
-  const logoH = 20;
   const fromTop = y0 + CELL.height - PAD - 66;
   pdf.save().lineWidth(0.6).strokeColor(C.line).dash(3, { space: 3 });
   pdf.moveTo(x, fromTop - 8).lineTo(x + w, fromTop - 8).stroke();
   pdf.undash().restore();
   small('IF UNDELIVERED, RETURN TO', fromTop);
   let fy = fromTop + 11;
-  let textX = x;
-  if (logo) {
-    pdf.image(logo as unknown as Buffer, x, fy, { height: logoH });
-    textX = x + logoH * LOGO_RATIO + 10;
-  }
-  const textW = x + w - textX;
-  pdf.font('Helvetica-Bold').fontSize(8).fillColor(C.ink).text(logo ? sender.legalName : `${sender.brandName} · ${sender.legalName}`, textX, fy, { width: textW, lineBreak: false, ellipsis: true });
+  const textX = x;
+  const textW = w;
+  pdf.font('Helvetica-Bold').fontSize(8).fillColor(C.ink).text(`${sender.brandName} · ${sender.legalName}`, textX, fy, { width: textW, lineBreak: false, ellipsis: true });
   fy = pdf.y + 1;
   pdf.font('Helvetica').fontSize(7.5).fillColor(C.muted).text([...sender.addressLines, sender.phone ? `Ph: ${sender.phone}` : ''].filter(Boolean).join('\n'), textX, fy, { width: textW, height: 44, ellipsis: true });
 }

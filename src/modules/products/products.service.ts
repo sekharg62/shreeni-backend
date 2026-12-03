@@ -1,3 +1,4 @@
+import { recordStock } from '../../common/utils/stock-ledger.js';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import type { CatalogStatus } from '../../generated/prisma/enums.js';
@@ -135,8 +136,13 @@ export class ProductsService {
           create: relatedProductIds.map((relatedProductId) => ({ relatedProductId })),
         },
       },
-      select: { id: true },
+      select: { id: true, variants: { select: { id: true, sku: true, stock: true } } },
     });
+    // Opening stock goes into the stock history (a separate write: history only, never the count).
+    await recordStock(
+      this.prisma,
+      created.variants.map((v) => ({ variantId: v.id, sku: v.sku, change: v.stock, stockAfter: v.stock, reason: 'OPENING' as const, note: 'Product created' })),
+    );
     return this.findOne(created.id);
   }
 

@@ -48,3 +48,24 @@ export class InvoiceNumberRace extends Error {
     super('Order was given an invoice number concurrently');
   }
 }
+
+/** Shop-counter series: "SHR" → "SHR/S" ("SHR/S/26-27/0001"); a 4-letter prefix becomes "ABCDS" to stay within GST's 16 characters. */
+export function storeInvoicePrefix(prefix: string): string {
+  return prefix.length <= 3 ? `${prefix}/S` : `${prefix}S`;
+}
+
+/**
+ * Next number in the shop's own invoice series, dated `at`. Call it inside the transaction that
+ * saves the sale, so a failed sale never uses up a number. Counted separately from website
+ * invoices (its own row in InvoiceSequence).
+ */
+export async function nextStoreInvoiceNumber(tx: Prisma.TransactionClient, at: Date, prefix: string): Promise<string> {
+  const fy = financialYear(at);
+  const seq = await tx.invoiceSequence.upsert({
+    where: { financialYear: `STORE ${fy}` },
+    create: { financialYear: `STORE ${fy}`, lastNumber: 1 },
+    update: { lastNumber: { increment: 1 } },
+    select: { lastNumber: true },
+  });
+  return formatInvoiceNumber(storeInvoicePrefix(prefix), fy, seq.lastNumber);
+}

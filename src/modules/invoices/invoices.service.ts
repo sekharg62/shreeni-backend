@@ -227,11 +227,94 @@ export class InvoicesService {
     }
   }
 
-  private build(row: InvoiceRow): InvoiceDocument {
+  /** The seller block, and whether the shop is GST-registered (else it issues a Bill of Supply). */
+  private sellerInfo() {
     const s = this.seller;
     const registered = GSTIN_PATTERN.test(s.gstin);
     const sellerCode = registered ? s.gstin.slice(0, 2) : stateCode(s.state);
     const sellerState = (sellerCode && stateName(sellerCode)) || s.state;
+    const seller: InvoiceDocument['seller'] = {
+      brandName: s.brandName,
+      legalName: s.legalName,
+      addressLines: [...s.address.split(/\||\n/).map((l) => l.trim()).filter(Boolean), sellerState],
+      state: sellerState,
+      stateCode: sellerCode,
+      gstin: registered ? s.gstin : null,
+      email: s.email,
+      phone: s.phone,
+    };
+    return { registered, sellerCode, sellerState, seller };
+  }
+
+  /* ───────────── Shop-counter sales ───────────── */
+
+  /** Admin: the invoice of a shop sale (its own series, numbered when the sale was saved). */
+  async storeSaleFile(saleId: string): Promise<InvoiceFile> {
+    const sale = await this.prisma.storeSale.findUnique({
+      where: { id: saleId },
+      include: { items: { orderBy: { id: 'asc' } }, payments: true },
+    });
+    if (!sale) throw new NotFoundException('Sale not found');
+    const { registered, sellerCode, sellerState, seller } = this.sellerInfo();
+
+    // Sold over the counter: always within the shop's own state.
+    const { lines, totals } = buildInvoiceLines({
+      items: sale.items.map((i) => ({
+        name: i.name,
+        size: i.size,
+        sku: i.sku,
+        hsnCode: i.hsnCode,
+        gstRate: i.gstRate,
+        unitPrice: i.unitPrice,
+        quantity: i.quantity,
+      })),
+      discountTotal: sale.discountTotal,
+      shippingTotal: 0,
+      intraState: true,
+      registered,
+    });
+    if (totals.total !== sale.grandTotal) {
+      this.logger.error(`Invoice total ${totals.total} ≠ sale total ${sale.grandTotal} for ${sale.invoiceNumber}`);
+    }
+
+    const label = { CASH: 'Cash', UPI: 'UPI', CARD: 'Card' } as const;
+    const paymentNote =
+      sale.payments.length === 0
+        ? '—'
+        : `Paid at the store: ${sale.payments.map((p) => (sale.payments.length > 1 ? `${label[p.method]} Rs. ${(p.amount / 100).toLocaleString('en-IN')}` : label[p.method])).join(' + ')}`;
+
+    const doc: InvoiceDocument = {
+      title: registered ? 'Tax Invoice' : 'Bill of Supply',
+      registered,
+      intraState: true,
+      seller,
+      invoiceNumber: sale.invoiceNumber,
+      invoiceDate: sale.createdAt,
+      orderNumber: null,
+      orderDate: null,
+      buyerHeading: 'BILLED TO',
+      placeOfSupply: sellerCode ? `${sellerState} (${sellerCode})` : sellerState,
+      buyer: {
+        name: sale.customerName || 'Walk-in customer',
+        addressLines: [],
+        phone: sale.customerPhone ?? '',
+        email: null,
+      },
+      lines,
+      totals,
+      discountCode: null,
+      paymentNote,
+      notice:
+        sale.status === 'CANCELLED'
+          ? `This sale was cancelled${sale.cancelledAt ? ` on ${dateFmt.format(sale.cancelledAt)}` : ''} after this invoice was issued.`
+          : null,
+    };
+    const pdf = await renderInvoicePdf(doc);
+    return { filename: `${seller.brandName}-Invoice-${sale.invoiceNumber.replace(/\//g, '-')}.pdf`, pdf };
+  }
+
+  private build(row: InvoiceRow): InvoiceDocument {
+    const { registered, sellerCode, sellerState, seller } = this.sellerInfo();
     const buyerCode = stateCode(row.shipState);
     const intraState = buyerCode && sellerCode ? buyerCode === sellerCode : row.shipState.trim().toLowerCase() === sellerState.toLowerCase();
 
@@ -279,16 +362,7 @@ export class InvoicesService {
       title: registered ? 'Tax Invoice' : 'Bill of Supply',
       registered,
       intraState,
-      seller: {
-        brandName: s.brandName,
-        legalName: s.legalName,
-        addressLines: [...s.address.split(/\||\n/).map((l) => l.trim()).filter(Boolean), sellerState],
-        state: sellerState,
-        stateCode: sellerCode,
-        gstin: registered ? s.gstin : null,
-        email: s.email,
-        phone: s.phone,
-      },
+      seller,
       invoiceNumber: row.invoiceNumber!,
       invoiceDate: row.invoicedAt ?? row.createdAt,
       orderNumber: row.orderNumber,

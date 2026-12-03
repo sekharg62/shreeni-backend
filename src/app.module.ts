@@ -30,6 +30,7 @@ import { CustomersModule } from './modules/customers/customers.module.js';
 import { HomePicksModule } from './modules/home-picks/home-picks.module.js';
 import { InvoicesModule } from './modules/invoices/invoices.module.js';
 import { JournalModule } from './modules/journal/journal.module.js';
+import { StoreModule } from './modules/store/store.module.js';
 import configuration from './config/configuration.js';
 import { validateEnv } from './config/env.validation.js';
 import { RequestIdMiddleware } from './common/middleware/request-id.middleware.js';
@@ -69,6 +70,7 @@ import { RequestIdMiddleware } from './common/middleware/request-id.middleware.j
     HomePicksModule,
     InvoicesModule,
     JournalModule,
+    StoreModule,
   ],
   controllers: [AppController],
   providers: [AppService],

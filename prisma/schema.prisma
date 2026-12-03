@@ -205,6 +205,7 @@ model Product {
   cartItems      CartItem[]
   wishlistItems  WishlistItem[]
   orderItems     OrderItem[]
+  storeSaleItems StoreSaleItem[]
 
   @@index([categoryId])
   @@index([status])
@@ -241,9 +242,11 @@ model ProductVariant {
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
-  product    Product     @relation(fields: [productId], references: [id], onDelete: Cascade)
-  cartItems  CartItem[]
-  orderItems OrderItem[]
+  product        Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
+  cartItems      CartItem[]
+  orderItems     OrderItem[]
+  storeSaleItems StoreSaleItem[]
+  stockMovements StockMovement[]
 
   @@unique([productId, size])
 }
@@ -381,6 +384,8 @@ model User {
   role          Role     @default(CUSTOMER)
   phoneVerified Boolean  @default(false)
   emailVerified Boolean  @default(false)
+  /// Agreed (at the store counter) to receive offers on WhatsApp.
+  whatsappOptIn Boolean  @default(false)
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
@@ -393,6 +398,10 @@ model User {
   supportTickets  SupportTicket[]
   supportMessages SupportMessage[]
   orderEvents     OrderEvent[]     @relation("OrderEventActor")
+
+  storeSales        StoreSale[]     @relation("StoreSaleCustomer")
+  storeSalesEntered StoreSale[]     @relation("StoreSaleEnteredBy")
+  stockMovements    StockMovement[] @relation("StockMovementActor")
 }
 
 model Address {
@@ -538,6 +547,8 @@ model Order {
   payments Payment[]
   shipment Shipment?
   events   OrderEvent[]
+
+  stockMovements StockMovement[]
 
   @@index([userId, createdAt])
   @@index([status, createdAt])
@@ -830,12 +841,12 @@ model JournalPost {
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
 
-  author        JournalAuthor?       @relation(fields: [authorId], references: [id], onDelete: SetNull)
-  category      JournalCategory?     @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  author        JournalAuthor?        @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  category      JournalCategory?      @relation(fields: [categoryId], references: [id], onDelete: SetNull)
   tags          JournalPostTag[]
   products      JournalPostProduct[]
-  links         JournalLink[]        @relation("JournalLinkFrom")
-  inboundLinks  JournalLink[]        @relation("JournalLinkToPost")
+  links         JournalLink[]         @relation("JournalLinkFrom")
+  inboundLinks  JournalLink[]         @relation("JournalLinkToPost")
   slugRedirects JournalSlugRedirect[]
 
   @@index([status, publishedAt])
@@ -901,4 +912,125 @@ model JournalSlugRedirect {
   post JournalPost @relation(fields: [postId], references: [id], onDelete: Cascade)
 
   @@index([postId])
+}
+
+// ───────────────────────────── In-store sales & stock history ─────────────────────────────
+// The shop and the website sell from the same physical stock (ProductVariant.stock).
+
+enum StorePaymentMethod {
+  CASH
+  UPI
+  CARD
+}
+
+enum StoreSaleStatus {
+  COMPLETED
+  CANCELLED
+}
+
+enum StockReason {
+  OPENING // stock entered when the product/size was created
+  RECEIVED // new stock delivered
+  ADJUSTMENT // correction: damaged, lost, recount
+  MANUAL_EDIT // stock number changed in the product editor
+  ONLINE_SALE // website order paid
+  ONLINE_CANCEL // paid website order cancelled
+  ONLINE_RETURN // website order returned
+  STORE_SALE // sold at the shop
+  STORE_CANCEL // shop sale cancelled
+}
+
+/// A sale at the shop counter. Every sale gets an invoice number from the store's own series
+/// (e.g. "SHR/S/26-27/0001"); a cancelled sale keeps its number (GST wants a continuous series).
+model StoreSale {
+  id            String          @id @default(uuid()) @db.Uuid
+  invoiceNumber String          @unique
+  /// Optional: a walk-in sale needs no customer.
+  customerId    String?         @db.Uuid
+  /// Snapshot printed on the invoice.
+  customerName  String?
+  customerPhone String?
+  status        StoreSaleStatus @default(COMPLETED)
+  subtotal      Int // paise: sum of unitPrice × quantity
+  discountTotal Int             @default(0) // paise
+  grandTotal    Int // paise
+  note          String?         @db.VarChar(500)
+  enteredById   String?         @db.Uuid
+  cancelledAt   DateTime?
+  cancelReason  String?         @db.VarChar(300)
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+
+  customer       User?              @relation("StoreSaleCustomer", fields: [customerId], references: [id], onDelete: SetNull)
+  enteredBy      User?              @relation("StoreSaleEnteredBy", fields: [enteredById], references: [id], onDelete: SetNull)
+  items          StoreSaleItem[]
+  payments       StoreSalePayment[]
+  stockMovements StockMovement[]
+
+  @@index([createdAt])
+  @@index([status, createdAt])
+  @@index([customerId, createdAt])
+}
+
+model StoreSaleItem {
+  id        String  @id @default(uuid()) @db.Uuid
+  saleId    String  @db.Uuid
+  productId String? @db.Uuid
+  variantId String? @db.Uuid
+  name      String // snapshot
+  sku       String // snapshot
+  size      String // snapshot
+  image     String? // snapshot
+  /// Catalogue price when sold (paise), for reference.
+  listPrice Int
+  /// Price charged (paise): the catalogue price unless changed at the counter.
+  unitPrice Int
+  quantity  Int
+  hsnCode   String?
+  gstRate   Int
+
+  sale    StoreSale       @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  product Product?        @relation(fields: [productId], references: [id], onDelete: SetNull)
+  variant ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+
+  @@index([saleId])
+  @@index([productId])
+}
+
+/// One or more per sale (e.g. part cash, part UPI).
+model StoreSalePayment {
+  id        String             @id @default(uuid()) @db.Uuid
+  saleId    String             @db.Uuid
+  method    StorePaymentMethod
+  amount    Int // paise
+  /// UPI / card reference, optional.
+  reference String?            @db.VarChar(80)
+
+  sale StoreSale @relation(fields: [saleId], references: [id], onDelete: Cascade)
+
+  @@index([saleId])
+}
+
+/// Every change to a size's stock, with the reason: answers "why is the stock 3?".
+model StockMovement {
+  id          String      @id @default(uuid()) @db.Uuid
+  variantId   String?     @db.Uuid
+  sku         String // snapshot, kept if the size is deleted
+  change      Int // + in, − out
+  stockAfter  Int
+  reason      StockReason
+  note        String?     @db.VarChar(300)
+  orderId     String?     @db.Uuid
+  storeSaleId String?     @db.Uuid
+  actorId     String?     @db.Uuid
+  createdAt   DateTime    @default(now())
+
+  variant   ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+  order     Order?          @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  storeSale StoreSale?      @relation(fields: [storeSaleId], references: [id], onDelete: SetNull)
+  actor     User?           @relation("StockMovementActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([variantId, createdAt])
+  @@index([createdAt])
+  @@index([reason, createdAt])
 }

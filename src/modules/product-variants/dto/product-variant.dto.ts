@@ -42,6 +42,18 @@ export class CreateProductVariantDto {
   isActive?: boolean;
 }
 
-export class ReplaceProductVariantDto extends CreateProductVariantDto {}
+export class ReplaceProductVariantDto extends CreateProductVariantDto {
+  /** The stock the editor showed when it was opened. */
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  expectedStock?: number;
+}
 
-export class UpdateProductVariantDto extends PartialType(CreateProductVariantDto) {}
+export class UpdateProductVariantDto extends PartialType(CreateProductVariantDto) {
+  /** The stock the editor showed when it was opened. */
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  expectedStock?: number;
+}

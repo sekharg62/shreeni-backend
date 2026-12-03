@@ -9,7 +9,9 @@ import type { AdminCustomersQueryDto, CustomerSort } from './dto/admin-customers
  * - orderCount  every order except PENDING (payment never completed)
  * - totalSpent  paise across orders that went through: CONFIRMED, PACKED, SHIPPED, DELIVERED
  *               (cancelled and returned orders were refunded, so they don't count)
+ * - storeSaleCount / storeSpent  completed sales at the shop counter
  * Guest orders aren't linked to an account, so they aren't counted here.
+ * lastOrderAt is the latest purchase on either channel.
  */
 const SPENT_STATUSES = ['CONFIRMED', 'PACKED', 'SHIPPED', 'DELIVERED'];
 
@@ -19,6 +21,7 @@ const SORT_SQL: Record<CustomerSort, Prisma.Sql> = {
   orderCount: Prisma.sql`"orderCount"`,
   totalSpent: Prisma.sql`"totalSpent"`,
   lastOrderAt: Prisma.sql`"lastOrderAt"`,
+  storeSpent: Prisma.sql`"storeSpent"`,
 };
 
 type CustomerRow = {
@@ -34,7 +37,11 @@ type CustomerRow = {
   orderCount: number;
   cancelledCount: number;
   totalSpent: number;
+  storeSaleCount: number;
+  storeSpent: number;
   lastOrderAt: Date | null;
+  hasWebsiteAccount: boolean;
+  whatsappOptIn: boolean;
   total: bigint;
 };
 
@@ -68,7 +75,11 @@ export class AdminCustomersService {
              COALESCE(o."orderCount", 0)::int     AS "orderCount",
              COALESCE(o."cancelledCount", 0)::int AS "cancelledCount",
              COALESCE(o."totalSpent", 0)::int     AS "totalSpent",
-             o."lastOrderAt",
+             COALESCE(s."storeSaleCount", 0)::int AS "storeSaleCount",
+             COALESCE(s."storeSpent", 0)::int     AS "storeSpent",
+             GREATEST(o."lastOrderAt", s."lastSaleAt") AS "lastOrderAt",
+             (u."passwordHash" IS NOT NULL)       AS "hasWebsiteAccount",
+             u."whatsappOptIn",
              COUNT(*) OVER()                      AS "total"
       FROM "User" u
       LEFT JOIN (
@@ -82,11 +93,18 @@ export class AdminCustomersService {
                MAX("createdAt") FILTER (WHERE "status" <> 'PENDING')               AS "lastOrderAt"
         FROM "Order" WHERE "userId" IS NOT NULL GROUP BY "userId"
       ) o ON o."userId" = u."id"
-      WHERE u."role" = 'CUSTOMER' ${this.searchSql(q.search)}
+      LEFT JOIN (
+        SELECT "customerId",
+               COUNT(*)          AS "storeSaleCount",
+               SUM("grandTotal") AS "storeSpent",
+               MAX("createdAt")  AS "lastSaleAt"
+        FROM "StoreSale" WHERE "status" = 'COMPLETED' AND "customerId" IS NOT NULL GROUP BY "customerId"
+      ) s ON s."customerId" = u."id"
+      WHERE u."role" = 'CUSTOMER' ${this.searchSql(q.search)} ${this.sourceSql(q.source)}
       ORDER BY ${SORT_SQL[q.sortBy]} ${dir} NULLS LAST, u."id" ${dir}
       LIMIT ${q.limit} OFFSET ${(q.page - 1) * q.limit}`;
 
-    const total = rows.length ? Number(rows[0].total) : await this.countMatching(q.search);
+    const total = rows.length ? Number(rows[0].total) : await this.countMatching(q.search, q.source);
     const data = rows.map(({ total: _total, ...r }) => r);
     return paginated(data, total, q.page, q.limit);
   }
@@ -104,6 +122,11 @@ export class AdminCustomersService {
           take: 5,
           select: { id: true, orderNumber: true, status: true, grandTotal: true, createdAt: true },
         },
+        storeSales: {
+          orderBy: { createdAt: 'desc' },
+          take: 5,
+          select: { id: true, invoiceNumber: true, status: true, grandTotal: true, createdAt: true },
+        },
       },
     });
     if (!user) throw new NotFoundException(`Customer ${id} not found`);
@@ -111,10 +134,17 @@ export class AdminCustomersService {
   }
 
   /** Only needed when the requested page is past the end (no rows to read the window total from). */
-  private async countMatching(search?: string) {
+  private async countMatching(search?: string, source?: 'website' | 'store') {
     const [{ n }] = await this.prisma.$queryRaw<{ n: bigint }[]>`
-      SELECT COUNT(*) AS n FROM "User" u WHERE u."role" = 'CUSTOMER' ${this.searchSql(search)}`;
+      SELECT COUNT(*) AS n FROM "User" u WHERE u."role" = 'CUSTOMER' ${this.searchSql(search)} ${this.sourceSql(source)}`;
     return Number(n);
+  }
+
+  /** website = signed up on the storefront; store = added at the shop counter, no website account yet. */
+  private sourceSql(source?: 'website' | 'store'): Prisma.Sql {
+    if (source === 'website') return Prisma.sql`AND u."passwordHash" IS NOT NULL`;
+    if (source === 'store') return Prisma.sql`AND u."passwordHash" IS NULL`;
+    return Prisma.empty;
   }
 
   private searchSql(search?: string): Prisma.Sql {

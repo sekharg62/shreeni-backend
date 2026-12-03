@@ -77,28 +77,36 @@ export class AuthService {
     if (!phone) throw new BadRequestException('Enter a valid 10-digit Indian mobile number');
 
     // Friendly, field-specific messages (the unique constraints still guard races).
-    const taken = await this.prisma.user.findFirst({
+    const taken = await this.prisma.user.findMany({
       where: { OR: [{ email: dto.email }, { phone }] },
-      select: { email: true, phone: true },
+      select: { id: true, email: true, phone: true, role: true, passwordHash: true },
     });
-    if (taken?.email === dto.email) {
+    const withLogin = taken.filter((u) => u.passwordHash !== null || u.role !== 'CUSTOMER');
+    if (withLogin.some((u) => u.email === dto.email)) {
       throw new ConflictException('An account with this email already exists. Try signing in.');
     }
-    if (taken?.phone === phone) {
+    if (withLogin.some((u) => u.phone === phone)) {
       throw new ConflictException('An account with this mobile number already exists. Try signing in.');
     }
+    // A customer the shop added at the counter has no password yet: signing up with that mobile
+    // number completes that same account, so in-store purchases stay with it. (Store sales are only
+    // shown in the admin, never on the storefront, so this reveals nothing to whoever signs up.)
+    if (taken.length > 1) {
+      throw new ConflictException('This email and mobile number belong to different accounts. Contact us and we will help.');
+    }
+    const counterCustomer = taken[0];
 
-    const user = await this.prisma.user.create({
-      data: {
-        firstName: dto.firstName,
-        lastName: dto.lastName || null,
-        email: dto.email,
-        phone,
-        passwordHash: await bcrypt.hash(dto.password, BCRYPT_ROUNDS),
-        role: 'CUSTOMER',
-      },
-      select: CUSTOMER_SELECT,
-    });
+    const data = {
+      firstName: dto.firstName,
+      lastName: dto.lastName || null,
+      email: dto.email,
+      phone,
+      passwordHash: await bcrypt.hash(dto.password, BCRYPT_ROUNDS),
+      role: 'CUSTOMER' as const,
+    };
+    const user = counterCustomer
+      ? await this.prisma.user.update({ where: { id: counterCustomer.id, passwordHash: null }, data, select: CUSTOMER_SELECT })
+      : await this.prisma.user.create({ data, select: CUSTOMER_SELECT });
     return { user, auth_token: await this.customerToken(user.id, user.email) };
   }
 

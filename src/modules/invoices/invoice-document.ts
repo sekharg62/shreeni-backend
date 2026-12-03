@@ -18,8 +18,11 @@ export type InvoiceDocument = {
   };
   invoiceNumber: string;
   invoiceDate: Date;
-  orderNumber: string;
-  orderDate: Date;
+  /** Website orders: the order number and date. Shop sales have none (the invoice is the record). */
+  orderNumber: string | null;
+  orderDate: Date | null;
+  /** Shown under the buyer heading; default "BILLED & SHIPPED TO". */
+  buyerHeading?: string;
   /** "West Bengal (19)". */
   placeOfSupply: string;
   buyer: { name: string; addressLines: string[]; phone: string; email: string | null };

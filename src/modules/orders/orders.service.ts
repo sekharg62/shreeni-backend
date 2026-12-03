@@ -13,6 +13,7 @@ import { PrismaService } from '../../prisma/prisma.service.js';
 import { INVOICEABLE_STATUSES, assignInvoiceNumber, invoicePrefix } from '../invoices/invoice-number.js';
 import type { AuthUser } from '../../common/authz/auth-user.js';
 import { pageArgs, paginated } from '../../common/utils/pagination.js';
+import { recordStock } from '../../common/utils/stock-ledger.js';
 import { normalizeIndianPhone } from '../auth/phone.js';
 import { CartService } from '../cart/cart.service.js';
 import { PincodesService } from '../pincodes/pincodes.service.js';
@@ -481,10 +482,25 @@ export class OrdersService {
       if (effect) {
         const items = await tx.orderItem.findMany({ where: { orderId, variantId: { not: null } }, select: { variantId: true, quantity: true } });
         for (const i of items) {
-          await tx.productVariant.update({
+          const v = await tx.productVariant.update({
             where: { id: i.variantId! },
             data: effect === 'release' ? { reservedStock: { decrement: i.quantity } } : { stock: { increment: i.quantity } },
+            select: { id: true, sku: true, stock: true },
           });
+          // A released reservation never left the shelf; only real stock coming back is history.
+          if (effect === 'restock') {
+            await recordStock(tx, [
+              {
+                variantId: v.id,
+                sku: v.sku,
+                change: i.quantity,
+                stockAfter: v.stock,
+                reason: to === 'RETURNED' ? 'ONLINE_RETURN' : 'ONLINE_CANCEL',
+                orderId,
+                actorId: t.actorId,
+              },
+            ]);
+          }
         }
       }
 
@@ -523,10 +539,12 @@ export class OrdersService {
   private async takeReservedStock(tx: Prisma.TransactionClient, orderId: string) {
     const items = await tx.orderItem.findMany({ where: { orderId, variantId: { not: null } }, select: { variantId: true, quantity: true } });
     for (const i of items) {
-      await tx.productVariant.update({
+      const v = await tx.productVariant.update({
         where: { id: i.variantId! },
         data: { stock: { decrement: i.quantity }, reservedStock: { decrement: i.quantity } },
+        select: { id: true, sku: true, stock: true },
       });
+      await recordStock(tx, [{ variantId: v.id, sku: v.sku, change: -i.quantity, stockAfter: v.stock, reason: 'ONLINE_SALE', orderId }]);
     }
   }
 
